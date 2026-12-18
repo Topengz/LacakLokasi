@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Pantau Keluarga - Kota Kuala Kapuas</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 0; background: #f4f6f9; color: #1f2937; display: flex; flex-direction: column; height: 100vh; }
+    header { background: #0f766e; color: white; padding: 14px 16px; text-align: center; font-weight: bold; font-size: 17px; }
+    .panel { padding: 12px 14px; background: white; border-bottom: 1px solid #e5e7eb; }
+    .input-group { display: flex; gap: 8px; margin-bottom: 10px; }
+    input { flex: 1; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px; }
+    .btn-row { display: flex; gap: 8px; }
+    button { flex: 1; padding: 11px; border: none; border-radius: 8px; font-weight: 600; font-size: 14px; cursor: pointer; }
+    .btn-share { background: #0284c7; color: white; }
+    .btn-watch { background: #0f766e; color: white; }
+    .btn-stop { background: #dc2626; color: white; display: none; }
+    .btn-nav { background: #f59e0b; color: #111827; margin-top: 8px; width: 100%; display: none; }
+    .status-box { margin-top: 10px; padding: 10px; background: #f8fafc; border-radius: 8px; font-size: 13px; border: 1px solid #e2e8f0; line-height: 1.5; }
+    #map { flex: 1; width: 100%; min-height: 260px; background: #e5e7eb; z-index: 1; }
+  </style>
+</head>
+<body>
+
+<header>📍 Pantau Keluarga (Kota Kuala Kapuas)</header>
+
+<div class="panel">
+  <div class="input-group">
+    <input type="text" id="kodeKeluarga" placeholder="Kode Rahasia (misal: kapuas01)" />
+  </div>
+
+  <div class="btn-row">
+    <button class="btn-share" id="btnShare" onclick="mulaiBagikan()">📤 Bagikan Lokasi</button>
+    <button class="btn-watch" id="btnWatch" onclick="mulaiPantau()">🔍 Pantau</button>
+    <button class="btn-stop" id="btnStop" onclick="hentikanSemua()">⏹ Berhenti</button>
+  </div>
+
+  <div class="status-box" id="statusText">
+    Samakan <b>Kode Rahasia</b> di kedua HP, lalu pilih mode.
+  </div>
+
+  <button class="btn-nav" id="btnNav" onclick="bukaGoogleMaps()">🧭 Arahkan Rute ke Lokasi Ini</button>
+</div>
+
+<div id="map"></div>
+
+<script>
+  const FIREBASE_URL = "https://console.firebase.google.com/project/lacak-598b5/database/lacak-598b5-default-rtdb/data/~2F?hl=id-ID";
+
+  let map = null;
+  let marker = null;
+  let circle = null;
+  let watchId = null;
+  let pantauInterval = null;
+  let lastLat = null;
+  let lastLng = null;
+  let lastSentLat = null;
+  let lastSentLng = null;
+  let lastSentTime = 0;
+
+  window.addEventListener("error", function (e) {
+    const box = document.getElementById("statusText");
+    if (box) box.innerHTML = "❌ Error JS: " + (e.message || "gagal memuat skrip");
+  });
+
+  function initMap() {
+    if (typeof L === "undefined") {
+      document.getElementById("statusText").innerHTML =
+        "⚠️ Leaflet gagal dimuat (cek koneksi internet / blokir CDN).";
+      return;
+    }
+
+    const batasKotaKapuas = L.latLngBounds(
+      [-3.065, 114.345],
+      [-2.975, 114.435]
+    );
+
+    map = L.map("map", {
+      center: [-3.015, 114.385],
+      zoom: 14,
+      minZoom: 12,
+      maxZoom: 19,
+      maxBounds: batasKotaKapuas,
+      maxBoundsViscosity: 1.0
+    });
+
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "© OpenStreetMap"
+    }).addTo(map);
+
+    setTimeout(function () {
+      map.invalidateSize();
+    }, 300);
+  }
+
+  function jarakMeter(lat1, lng1, lat2, lng2) {
+    const R = 6371000;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const sLat = Math.sin(dLat / 2);
+    const sLng = Math.sin(dLng / 2);
+    const a =
+      sLat * sLat +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * sLng * sLng;
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function updatePeta(lat, lng, akurasi, infoLabel) {
+    if (!map) return;
+    const posisi = [lat, lng];
+    const pindahCukupJauh = lastLat === null || jarakMeter(lastLat, lastLng, lat, lng) > 5;
+
+    if (!marker) {
+      marker = L.marker(posisi).addTo(map);
+      map.setView(posisi, 15);
+    } else {
+      marker.setLatLng(posisi);
+      if (pindahCukupJauh) map.panTo(posisi);
+    }
+
+    lastLat = lat;
+    lastLng = lng;
+
+    if (akurasi) {
+      if (!circle) {
+        circle = L.circle(posisi, { radius: akurasi, color: "#0284c7", fillOpacity: 0.15 }).addTo(map);
+      } else {
+        circle.setLatLng(posisi);
+        circle.setRadius(akurasi);
+      }
+    }
+
+    marker.bindPopup(infoLabel).openPopup();
+  }
+
+  function validasiAwal() {
+    const kode = document.getElementById("kodeKeluarga").value.trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (FIREBASE_URL.includes("MASUKKAN_URL")) {
+      alert("URL Firebase belum diisi di dalam kode!");
+      return null;
+    }
+    if (!kode) {
+      alert("Isi Kode Rahasia dulu (contoh: kapuas01)");
+      return null;
+    }
+    return kode;
+  }
+
+  function mulaiBagikan() {
+    const kode = validasiAwal();
+    if (!kode) return;
+    if (!navigator.geolocation) {
+      alert("HP/browser ini tidak mendukung GPS.");
+      return;
+    }
+    aturTombolAktif(true);
+    document.getElementById("statusText").innerHTML = "📡 Mencari GPS... Pastikan lokasi aktif.";
+
+    watchId = navigator.geolocation.watchPosition(
+      async (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        const akurasi = Math.round(pos.coords.accuracy);
+        const waktu = new Date().toLocaleTimeString("id-ID");
+        const sekarang = Date.now();
+
+        updatePeta(lat, lng, akurasi, `Posisi Saya (${waktu})`);
+
+        const jarakDariKiriman = lastSentLat === null ? 999 : jarakMeter(lastSentLat, lastSentLng, lat, lng);
+        const lewatJeda = (sekarang - lastSentTime) >= 20000;
+        if (akurasi > 120 && lastSentLat !== null) return;
+        if (jarakDariKiriman < 8 && !lewatJeda) return;
+
+        try {
+          await fetch(`${FIREBASE_URL}/lokasi/${kode}.json`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ lat, lng, akurasi, waktu, timestamp: sekarang })
+          });
+          lastSentLat = lat;
+          lastSentLng = lng;
+          lastSentTime = sekarang;
+          document.getElementById("statusText").innerHTML =
+            `✅ <b>Terkirim</b> | Kode: <b>${kode}</b> | ±${akurasi}m<br>Update: <b>${waktu}</b>`;
+        } catch (err) {
+          document.getElementById("statusText").innerHTML = "⚠️ Gagal kirim data. Cek koneksi internet.";
+        }
+      },
+      (err) => {
+        document.getElementById("statusText").innerHTML = `❌ Gagal GPS: ${err.message}`;
+      },
+      { enableHighAccuracy: true, maximumAge: 3000, timeout: 12000 }
+    );
+  }
+
+  function mulaiPantau() {
+    const kode = validasiAwal();
+    if (!kode) return;
+    aturTombolAktif(true);
+    document.getElementById("btnNav").style.display = "block";
+    document.getElementById("statusText").innerHTML = `🔄 Menghubungkan ke kode <b>${kode}</b>...`;
+
+    const ambilData = async () => {
+      try {
+        const res = await fetch(`${FIREBASE_URL}/lokasi/${kode}.json`);
+        const data = await res.json();
+        if (!data || !data.lat) {
+          document.getElementById("statusText").innerHTML = `⏳ Belum ada data untuk kode <b>${kode}</b>.`;
+          return;
+        }
+        const detikLalu = data.timestamp ? Math.max(0, Math.round((Date.now() - data.timestamp) / 1000)) : null;
+        const labelStatus = detikLalu !== null && detikLalu > 60 ? `🟡 <b>Jeda (${detikLalu}d lalu)</b>` : `🟢 <b>Memantau</b>`;
+        updatePeta(data.lat, data.lng, data.akurasi, `Keluarga (${data.waktu})`);
+        document.getElementById("statusText").innerHTML =
+          `${labelStatus} | Update: <b>${data.waktu}</b> | ±${data.akurasi}m<br>` +
+          `Koordinat: ${data.lat.toFixed(5)}, ${data.lng.toFixed(5)}`;
+      } catch (err) {
+        document.getElementById("statusText").innerHTML = "⚠️ Gangguan koneksi saat mengambil lokasi.";
+      }
+    };
+
+    ambilData();
+    pantauInterval = setInterval(ambilData, 4000);
+  }
+
+  function hentikanSemua() {
+    if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+    if (pantauInterval !== null) { clearInterval(pantauInterval); pantauInterval = null; }
+    lastSentLat = null; lastSentLng = null; lastSentTime = 0;
+    aturTombolAktif(false);
+    document.getElementById("btnNav").style.display = "none";
+    document.getElementById("statusText").innerHTML = "⏹ Pelacakan dihentikan.";
+  }
+
+  function aturTombolAktif(aktif) {
+    document.getElementById("btnShare").style.display = aktif ? "none" : "block";
+    document.getElementById("btnWatch").style.display = aktif ? "none" : "block";
+    document.getElementById("btnStop").style.display = aktif ? "block" : "none";
+    document.getElementById("kodeKeluarga").disabled = aktif;
+  }
+
+  function bukaGoogleMaps() {
+    if (lastLat && lastLng) {
+      window.open(`https://www.google.com/maps/dir/?api=1&destination=${lastLat},${lastLng}`, "_blank");
+    } else {
+      alert("Titik lokasi belum ditemukan.");
+    }
+  }
+
+  window.addEventListener("DOMContentLoaded", initMap);
+</script>
+</body>
+</html>
