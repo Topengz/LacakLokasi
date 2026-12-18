@@ -73,15 +73,16 @@
       return;
     }
 
+    // Batas ketat: wilayah inti Kota Kuala Kapuas saja
     const batasKotaKapuas = L.latLngBounds(
-      [-3.065, 114.345],
-      [-2.975, 114.435]
+      [-3.040, 114.365], // Barat Daya (sekitar Selat Hilir / tepi sungai)
+      [-2.995, 114.415]  // Timur Laut (sekitar Selat Hulu / pusat kota)
     );
 
     map = L.map("map", {
-      center: [-3.015, 114.385],
-      zoom: 14,
-      minZoom: 12,
+      center: [-3.015, 114.388],
+      zoom: 15,
+      minZoom: 14,
       maxZoom: 19,
       maxBounds: batasKotaKapuas,
       maxBoundsViscosity: 1.0
